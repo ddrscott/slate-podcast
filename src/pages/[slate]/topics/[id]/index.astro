@@ -63,6 +63,12 @@ const isMember = !!member;
 const isHost = (member?.role === 'host' || !!member?.is_admin) || isAppAdmin(user?.scopes);
 const isAdmin = isAppAdmin(user?.scopes);
 const canEdit = isMember || isAdmin;
+// Voting is open to members + hosts (+ App Admins on any slate), mirroring
+// POST /api/topics/[id]/vote. has_voted drives the initial arrow state.
+const canVote = isMember || isAdmin;
+const hasVoted = user ? !!(await db.prepare(
+  'SELECT 1 FROM topic_votes WHERE topic_id = ? AND user_id = ?',
+).bind(topic.id, user.id).first()) : false;
 
 const env = getEnv(Astro);
 const reqUrl = new URL(Astro.request.url);
@@ -117,7 +123,16 @@ const scheduledHostName = topic.scheduled_host_email
           : topic.status === 'scheduled' ? 'badge-primary'
           : 'badge-ghost'
       }`}>{topic.status}</span>
-      <span class="opacity-60">★ {topic.upvote_count} {topic.upvote_count === 1 ? 'vote' : 'votes'}</span>
+      <button
+        id="topic-vote"
+        data-id={topic.id}
+        class="inline-flex items-center gap-1.5 rounded px-2 py-0.5 -mx-1 hover:bg-base-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-signal focus-visible:ring-offset-1 transition-colors"
+        aria-label={`Upvote — currently ${topic.upvote_count} ${topic.upvote_count === 1 ? 'vote' : 'votes'}`}
+      >
+        <span data-vote-arrow class={`leading-none ${hasVoted ? 'text-signal' : 'opacity-40'}`}>▲</span>
+        <span data-vote-count class={`tabular-nums ${hasVoted ? 'text-signal font-bold' : 'opacity-70'}`}>{topic.upvote_count}</span>
+        <span data-vote-label class="opacity-60">{topic.upvote_count === 1 ? 'vote' : 'votes'}</span>
+      </button>
       {topic.scheduled_start && (
         <span class="opacity-80">
           → {fmtScheduled.format(new Date(topic.scheduled_start * 1000))}
@@ -217,4 +232,36 @@ const scheduledHostName = topic.scheduled_host_email
       </section>
     )}
   </SlateChildPage>
+
+  <script is:inline define:vars={{ canVote, signInHref }}>
+    // Upvote from the topic detail page. Anonymous / non-member click →
+    // sign-in bounce, same as the topics list. Optimistic UI updates the
+    // arrow, count, and pluralized label from the API response.
+    const btn = document.getElementById('topic-vote');
+    btn?.addEventListener('click', async () => {
+      if (!canVote) { window.location.href = signInHref; return; }
+      btn.disabled = true;
+      try {
+        const res = await fetch(`/api/topics/${btn.dataset.id}/vote`, { method: 'POST' });
+        if (res.ok) {
+          const b = await res.json();
+          const voted = !!b.has_voted;
+          const arrow = btn.querySelector('[data-vote-arrow]');
+          const count = btn.querySelector('[data-vote-count]');
+          const label = btn.querySelector('[data-vote-label]');
+          arrow.classList.toggle('text-signal', voted);
+          arrow.classList.toggle('opacity-40', !voted);
+          count.classList.toggle('text-signal', voted);
+          count.classList.toggle('font-bold', voted);
+          count.classList.toggle('opacity-70', !voted);
+          count.textContent = b.upvote_count;
+          if (label) label.textContent = b.upvote_count === 1 ? 'vote' : 'votes';
+        } else {
+          alert((await res.json().catch(() => ({}))).error ?? res.status);
+        }
+      } finally {
+        btn.disabled = false;
+      }
+    });
+  </script>
 </Layout>
